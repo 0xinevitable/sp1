@@ -4,6 +4,28 @@ This is a development branch. A successful Windows Rust check does **not** estab
 that the CUDA server links, that a proof verifies, or that a particular GPU fits.
 The low profile is experimental. No driver or system settings are changed by the script.
 
+## Host memory on an 8 GiB Ada GPU
+
+For the bundled Fibonacci benchmark on a 32 GiB Windows host, use these
+process-local settings before starting the script or the prebuilt pair:
+
+```powershell
+$env:SP1_GPU_TRACE_BUFFERS = '2'
+$env:SP1_WORKER_NUM_CORE_WORKERS = '1'
+$env:SP1_WORKER_NUM_RECURSION_EXECUTOR_WORKERS = '1'
+$env:SP1_WORKER_NUM_RECURSION_PROVER_WORKERS = '1'
+$env:RAYON_NUM_THREADS = '3'
+$env:TOKIO_WORKER_THREADS = '3'
+$env:GOMEMLIMIT = '8GiB'
+$env:GOMAXPROCS = '6'
+```
+
+Two buffers per stage verified the example and request about 2.40 GiB of
+pinned trace storage instead of 4.80 GiB. One buffer failed during GPU setup
+in our tests. The Go limit is soft and applies only to the Go runtime.
+Windows may use shared memory in addition to dedicated VRAM; this is not a
+total RAM limit. Monitor system memory during the final proof step.
+
 ## Build on a development host
 
 Use a short checkout path and an x64 Visual Studio 2022 Developer PowerShell.
