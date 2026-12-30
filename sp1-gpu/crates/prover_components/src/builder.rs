@@ -49,8 +49,16 @@ pub fn local_gpu_opts() -> SP1CoreOpts {
     let mut plan = crate::memory::plan(total, opts.full_size_shards, ELEMENT_THRESHOLD, profile)
         .unwrap_or_else(|reason| panic!("{reason} (CUDA total: {} MiB)", total >> 20));
     if bounded {
-        plan.elements = 1 << 25;
-        plan.shard_size = 1 << 20;
+        // A large guest can require more than 32 Mi elements for its program
+        // columns alone. Preserve the low profile's 64 Mi default.
+        if let Ok(value) = std::env::var("SP1_GPU_CORE_MIELEMENTS") {
+            let mib = value
+                .parse::<u64>()
+                .ok()
+                .filter(|v| (32..=64).contains(v))
+                .expect("SP1_GPU_CORE_MIELEMENTS must be between 32 and 64");
+            plan.elements = mib << 20;
+        }
     }
     if profile == Some("low") {
         tracing::warn!(
@@ -106,14 +114,15 @@ pub async fn recursion_prover_and_verifier(
     CudaShardProver<SP1GlobalContext, CudaProverRecursionComponents>,
     MachineVerifier<SP1GlobalContext, InnerSC<CompressAir<SP1Field>>>,
 ) {
+    let compact = std::env::var("SP1_GPU_6G").as_deref() == Ok("1");
     let recursion_verifier = SP1CudaProverComponents::compress_verifier();
     (
         new_cuda_prover(
             &recursion_verifier,
             RECURSION_TRACE_ALLOCATION,
             trace_buffer_count(),
-            false,
-            false,
+            compact,
+            compact,
             scope,
         )
         .await,
@@ -148,14 +157,15 @@ pub async fn cuda_worker_builder_with_machine(
     let recursion_prover = Arc::new(recursion_prover_and_verifier(scope.clone()).await.0);
     log_cuda_memory("recursion");
 
+    let compact = std::env::var("SP1_GPU_6G").as_deref() == Ok("1");
     let shrink_verifier = SP1CudaProverComponents::shrink_verifier();
     let shrink_prover = Arc::new(
         new_cuda_prover(
             &shrink_verifier,
             SHRINK_TRACE_ALLOCATION,
             buffers,
-            false,
-            false,
+            compact,
+            compact,
             scope.clone(),
         )
         .await,
@@ -168,8 +178,8 @@ pub async fn cuda_worker_builder_with_machine(
             &wrap_verifier,
             WRAP_TRACE_ALLOCATION,
             buffers,
-            false,
-            false,
+            compact,
+            compact,
             scope.clone(),
         )
         .await,
