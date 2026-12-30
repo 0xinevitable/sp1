@@ -150,3 +150,34 @@ memory headroom; the GPU pool limit does not bound the CPU working set.
 The 3-thread hybrid trial reached the 600 s limit. The CUDA recursion
 comparison hit the 5 GiB allocation limit during setup. These measurements
 are from individual runs, not guarantees for other guests or systems.
+
+### Isolate a single Normalize proof
+
+Build `cargo build --release --locked -p sp1-gpu-perf --bin normalize-bench`.
+Use the same bounded settings above, `RAYON_NUM_THREADS=10` and
+`SP1_GPU_RECURSION=1`. For each trial, use a fresh process with one of
+`SP1_GPU_POOL_MIB=5120` (default), `5376`, or `5632`. Larger pools leave less
+room for allocations outside the pool. Keep a separate process-tree VRAM
+guard and a finite timeout. A pool limit alone cannot enforce a process cap.
+
+```powershell
+$env:SP1_GPU_POOL_MIB = '5120'
+$env:SP1_GPU_ALLOC_TRACE = '1'
+./target/release/normalize-bench.exe > gpu.out 2> gpu.err
+python sp1-gpu/scripts/normalize-report.py gpu.out gpu.err
+./target/release/normalize-bench.exe --cpu > cpu.out 2> cpu.err
+python sp1-gpu/scripts/normalize-report.py cpu.out cpu.err
+```
+
+Both modes generate the first core proof on CUDA for the same bundled guest
+and input, verify it, then build one Normalize proof. The CPU mode changes
+only Normalize. The verification-key membership check and independent proof
+verification must pass before the success line appears. A verified single
+shard is not a complete Groth16 proof. Compare setup-and-prove durations
+separately from preparation and verification. Check exit status as well.
+
+Allocation tracing reports pool counters, not total device usage. It incurs
+overhead. The bounded allocator waits for queued frees and trims the current
+pool once after an allocation failure, then retries the original request.
+The bounded CUDA recursion server also builds compose and deferred keys
+on demand rather than retaining every arity at startup.
