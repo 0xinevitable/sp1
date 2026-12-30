@@ -34,6 +34,15 @@ async fn main() {
         .parse()
         .expect("Expected only one CUDA device as a u32");
 
+    if std::env::var("SP1_GPU_MEMORY_PROFILE").as_deref() == Ok("low") {
+        // Let CUDA return unused pool pages at synchronization points. This is not
+        // a hard limit on live allocations.
+        sp1_gpu_cudart::TaskPoolBuilder::new()
+            .mem_release_threshold(0)
+            .build_global()
+            .expect("initialize low-memory CUDA pool");
+    }
+
     let server = Server { cuda_device_id };
 
     if let Err(e) = run_in_place(|scope| server.run(scope)).await.await {

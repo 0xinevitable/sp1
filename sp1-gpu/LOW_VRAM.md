@@ -13,28 +13,20 @@ upstream allocations. Initialization snapshots do not measure peak usage.
 
 ## Reproduce on a dedicated Linux x86-64 CUDA host
 
-Use a fresh test account with the SP1 toolchain, CUDA 12.8, Rust, Go, CMake,
-a C++ compiler and protoc. Stop any existing server for that account first.
-Run from the repository root. Architecture 89 is for Ada; adjust for your GPU.
+Install the SP1 toolchain, CUDA 12.8, Rust, Go, CMake, a C++ compiler and
+protoc. From the repository root, for an Ada GPU on device 0:
 
 ```sh
-CUDA_ARCHS=89 cargo build --locked --release --bin sp1-gpu-server
-mkdir -p ~/.sp1/bin
-install -m 0755 target/release/sp1-gpu-server ~/.sp1/bin/sp1-gpu-server
-export SP1_GPU_MEMORY_PROFILE=low SP1_PROVER=cuda RUST_LOG=info
-cargo run --release --manifest-path examples/fibonacci/script/Cargo.toml \
-  --features sp1-sdk/cuda,sp1-sdk/native-gnark --bin groth16_bn254
+CUDA_ARCHS=89 bash sp1-gpu/scripts/low-memory-smoke.sh
 ```
 
-In another terminal, sample device usage during setup and proving:
+The script selects the locally built server with `SP1_LOCAL_GPU_SERVER`
+(an absolute executable path), leaving any SDK-managed installation alone.
+The low profile sets the CUDA pool release threshold to zero, so unused
+pages can be returned at synchronization points. This can cost throughput.
 
-```sh
-nvidia-smi --query-gpu=timestamp,name,memory.total,memory.used,utilization.gpu --format=csv -lms 200
-```
-
-Confirm the experimental warning and core, recursion, shrink and wrap log
-entries. If they are missing, check the installed server version and process
-before interpreting results. Record the first failure, peak sampled memory,
-elapsed time and the example's verification result. Admission or successful
-setup alone does not count as a verified proof. For a baseline on a supported
-GPU, restart the server with the profile unset and repeat the same example.
+The printed temporary directory contains a 200 ms GPU usage sample log,
+the example output and, on success, the verified Fibonacci proof. The runner
+requires the experimental profile log and successful SDK verification.
+Review core, recursion, shrink and wrap setup messages alongside the samples.
+Device usage includes other applications; short peaks may be missed.

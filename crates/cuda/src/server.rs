@@ -19,6 +19,18 @@ mod native {
     pub(crate) async fn start_server(cuda_id: u32) -> Result<Child, CudaClientError> {
         const PATH: &str = ".sp1/bin/sp1-gpu-server";
 
+        // Run a locally built server without replacing the SDK-managed binary.
+        if let Some(path) = std::env::var_os("SP1_LOCAL_GPU_SERVER") {
+            let path = PathBuf::from(path);
+            if !path.is_absolute() {
+                return Err(CudaClientError::new_connect(
+                    std::io::Error::new(std::io::ErrorKind::InvalidInput, "expected absolute path"),
+                    "Invalid SP1_LOCAL_GPU_SERVER",
+                ));
+            }
+            return start_binary(cuda_id, &path).await;
+        }
+
         // Get the path to where the server binary is located.
         let path = PathBuf::from(std::env::var("HOME").expect("$HOME is not set")).join(PATH);
 
