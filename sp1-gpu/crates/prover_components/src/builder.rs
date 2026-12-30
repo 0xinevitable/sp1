@@ -23,6 +23,21 @@ use crate::{
     SP1CudaProverComponents,
 };
 
+/// Each setup or proving call borrows one pinned buffer before it takes the GPU
+/// permit. No call borrows a second one, so a single buffer serializes tracegen
+/// per stage without changing the proof or shortening the buffer lifetime.
+fn trace_buffer_count() -> usize {
+    match std::env::var("SP1_GPU_TRACE_BUFFERS") {
+        Err(std::env::VarError::NotPresent) => 4,
+        Ok(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=4).contains(n))
+            .expect("SP1_GPU_TRACE_BUFFERS must be an integer from 1 to 4"),
+        Err(_) => panic!("invalid SP1_GPU_TRACE_BUFFERS encoding"),
+    }
+}
+
 pub fn local_gpu_opts() -> SP1CoreOpts {
     let mut opts = SP1CoreOpts::default();
 
@@ -69,7 +84,7 @@ pub async fn core_prover_and_verifier(
         new_cuda_prover(
             &core_verifier,
             num_elts,
-            4,
+            trace_buffer_count(),
             opts.recompute_gkr_trace,
             opts.drop_ldes,
             scope,
@@ -87,8 +102,15 @@ pub async fn recursion_prover_and_verifier(
 ) {
     let recursion_verifier = SP1CudaProverComponents::compress_verifier();
     (
-        new_cuda_prover(&recursion_verifier, RECURSION_TRACE_ALLOCATION, 4, false, false, scope)
-            .await,
+        new_cuda_prover(
+            &recursion_verifier,
+            RECURSION_TRACE_ALLOCATION,
+            trace_buffer_count(),
+            false,
+            false,
+            scope,
+        )
+        .await,
         recursion_verifier,
     )
 }
@@ -115,21 +137,36 @@ pub async fn cuda_worker_builder_with_machine(
     let core_prover = Arc::new(core_prover_and_verifier(scope.clone(), machine.clone()).await.0);
     log_cuda_memory("core");
 
-    // TODO: tune this more precisely and make it a constant.
+    let buffers = trace_buffer_count();
+    tracing::info!(buffers, "Pinned host trace buffers per CUDA prover");
     let recursion_prover = Arc::new(recursion_prover_and_verifier(scope.clone()).await.0);
     log_cuda_memory("recursion");
 
     let shrink_verifier = SP1CudaProverComponents::shrink_verifier();
     let shrink_prover = Arc::new(
-        new_cuda_prover(&shrink_verifier, SHRINK_TRACE_ALLOCATION, 4, false, false, scope.clone())
-            .await,
+        new_cuda_prover(
+            &shrink_verifier,
+            SHRINK_TRACE_ALLOCATION,
+            buffers,
+            false,
+            false,
+            scope.clone(),
+        )
+        .await,
     );
     log_cuda_memory("shrink");
 
     let wrap_verifier = SP1CudaProverComponents::wrap_verifier();
     let wrap_prover = Arc::new(
-        new_cuda_prover(&wrap_verifier, WRAP_TRACE_ALLOCATION, 4, false, false, scope.clone())
-            .await,
+        new_cuda_prover(
+            &wrap_verifier,
+            WRAP_TRACE_ALLOCATION,
+            buffers,
+            false,
+            false,
+            scope.clone(),
+        )
+        .await,
     );
     log_cuda_memory("wrap");
 
