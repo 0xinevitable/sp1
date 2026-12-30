@@ -88,3 +88,35 @@ cargo rustc --locked -p sp1-cuda --lib --profile test -- -C linker=rust-lld.exe 
 
 Run the resulting sp1_cuda test executable with the filter
 `windows_pipe::tests`. This checks the local pipe, not the MSVC CUDA build.
+
+## Experimental 6 GiB target (CUDA 12.8 or newer)
+
+Add these settings to the two-buffer profile above, **before starting the server**:
+
+```powershell
+$env:SP1_GPU_6G = '1'
+$env:SP1_GPU_CPU_OFFLOAD = '1'
+$env:SP1_GPU_PROFILE = '1'
+```
+
+- The server creates a device pool with a 5 GiB maximum and a zero release
+  threshold. This leaves a nominal 1 GiB allowance for context and other
+  allocations. The pool does not control driver, library, WDDM or other
+  process memory. Measure the process tree separately. The target describes
+  memory usage on an 8 GiB-class device, not support for a 6 GiB device.
+- Core shards use CUDA with a 32 Mi-element threshold. Normalization,
+  reduction, shrink and wrap use the existing CPU provers. The final gnark
+  stage still needs host RAM. This trades speed for device memory.
+- CPU offload stores the reusable preprocessed codeword on the host,
+  restores it for opening queries and defers the main codeword rebuild.
+  It does not change the verifier. Copies and re-encoding take time.
+- Profiling emits process-local IDs to stderr. Capture one server execution
+  per file and run `python sp1-gpu/scripts/shard-profile.py stderr.log --summary`.
+  Omit `--summary` for individual phase durations. Interrupted shards are
+  listed separately. Wall times include waiting. Core normalize_wait overlaps
+  recursion_normalize with the same ID; permit time is not GPU kernel time.
+  Do not sum rows to obtain end-to-end time.
+
+Use the server's SP1_GPU_BUDGET and SP1_GPU_BACKEND startup lines to confirm
+the selected backend. The example verifies the proof before saving it. An
+allocation error, interrupted run, or profiler event alone is not a verified proof.
