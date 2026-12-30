@@ -1,5 +1,6 @@
 mod builder;
 mod components;
+mod memory;
 
 pub use builder::*;
 pub use components::*;

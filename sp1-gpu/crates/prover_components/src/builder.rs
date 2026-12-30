@@ -26,30 +26,25 @@ use crate::{
 pub fn local_gpu_opts() -> SP1CoreOpts {
     let mut opts = SP1CoreOpts::default();
 
-    let log2_shard_size = 24;
-    opts.shard_size = 1 << log2_shard_size;
-
-    let gb = 1024.0 * 1024.0 * 1024.0;
-
-    // Get the amount of memory on the GPU.
-    let gpu_memory_gb: usize = (((cuda_memory_info().unwrap().1 as f64) / gb).ceil() as usize) + 4;
-
-    if gpu_memory_gb < 24 {
-        panic!("Unsupported GPU memory: {gpu_memory_gb}, must be at least 24GB");
+    let profile = std::env::var_os("SP1_GPU_MEMORY_PROFILE");
+    let profile = profile.as_deref().map(|v| v.to_str().expect("invalid GPU profile encoding"));
+    let (free, total) = cuda_memory_info().expect("query CUDA memory");
+    let plan = crate::memory::plan(total, opts.full_size_shards, ELEMENT_THRESHOLD, profile)
+        .unwrap_or_else(|reason| panic!("{reason} (CUDA total: {} MiB)", total >> 20));
+    if profile == Some("low") {
+        tracing::warn!(
+            free_mib = free >> 20,
+            total_mib = total >> 20,
+            "Experimental low-memory CUDA profile; proof generation may run out of memory"
+        );
+        opts.full_size_shards = false;
     }
-
-    let shard_threshold = if !opts.full_size_shards && gpu_memory_gb <= 30 {
-        ELEMENT_THRESHOLD - (1 << 26) - (1 << 25) - (1 << 24)
-    } else {
-        ELEMENT_THRESHOLD
-    };
-
-    tracing::debug!("Shard threshold: {shard_threshold}");
-    opts.sharding_threshold.element_threshold = shard_threshold;
-
+    tracing::debug!(?plan, "CUDA core memory plan");
+    opts.shard_size = plan.shard_size;
+    opts.sharding_threshold.element_threshold = plan.elements;
     opts.global_dependencies_opt = true;
-    opts.recompute_gkr_trace = false;
-    opts.drop_ldes = opts.full_size_shards && gpu_memory_gb <= 30;
+    opts.recompute_gkr_trace = plan.recompute;
+    opts.drop_ldes = plan.drop_ldes;
 
     opts
 }
@@ -98,6 +93,14 @@ pub async fn recursion_prover_and_verifier(
     )
 }
 
+fn log_cuda_memory(stage: &'static str) {
+    if std::env::var_os("SP1_GPU_MEMORY_PROFILE").as_deref() == Some(std::ffi::OsStr::new("low")) {
+        if let Ok((free, total)) = cuda_memory_info() {
+            tracing::info!(stage, free_mib = free >> 20, total_mib = total >> 20, "CUDA memory");
+        }
+    }
+}
+
 /// Same as [`cuda_worker_builder`] but with a custom machine.
 pub async fn cuda_worker_builder_with_machine(
     scope: TaskScope,
@@ -110,21 +113,25 @@ pub async fn cuda_worker_builder_with_machine(
     let opts = local_gpu_opts();
 
     let core_prover = Arc::new(core_prover_and_verifier(scope.clone(), machine.clone()).await.0);
+    log_cuda_memory("core");
 
     // TODO: tune this more precisely and make it a constant.
     let recursion_prover = Arc::new(recursion_prover_and_verifier(scope.clone()).await.0);
+    log_cuda_memory("recursion");
 
     let shrink_verifier = SP1CudaProverComponents::shrink_verifier();
     let shrink_prover = Arc::new(
         new_cuda_prover(&shrink_verifier, SHRINK_TRACE_ALLOCATION, 4, false, false, scope.clone())
             .await,
     );
+    log_cuda_memory("shrink");
 
     let wrap_verifier = SP1CudaProverComponents::wrap_verifier();
     let wrap_prover = Arc::new(
         new_cuda_prover(&wrap_verifier, WRAP_TRACE_ALLOCATION, 4, false, false, scope.clone())
             .await,
     );
+    log_cuda_memory("wrap");
 
     let base_builder = SP1WorkerBuilder::new_with_machine(machine)
         .with_core_opts(opts)
