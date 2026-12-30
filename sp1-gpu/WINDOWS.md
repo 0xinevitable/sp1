@@ -105,8 +105,9 @@ $env:SP1_GPU_PROFILE = '1'
   process memory. Measure the process tree separately. The target describes
   memory usage on an 8 GiB-class device, not support for a 6 GiB device.
 - Core shards use CUDA with a 64 Mi-element threshold. Set
-  `SP1_GPU_CORE_MIELEMENTS` to 32–64 for smaller guests. Leave it unset for
-  large guests: the program and fixed tables must fit in each shard. Normalization,
+  `SP1_GPU_CORE_MIELEMENTS` to 32–128 for experiments. The program and fixed
+  tables must fit in each shard. Larger thresholds can reduce the number of
+  Normalize invocations but require more workspace. Normalization,
   reduction, shrink and wrap use the existing CPU provers. The final gnark
   stage still needs host RAM. This trades speed for device memory.
   To compare with CUDA recursion under the **same** pool limit, set
@@ -147,7 +148,7 @@ memory headroom; the GPU pool limit does not bound the CPU working set.
 | Wrap | 226.106 s |
 | Groth16 generation and verification | 100.152 s |
 
-The 3-thread hybrid trial reached the 600 s limit. The CUDA recursion
+The 3-thread hybrid trial reached the 600 s limit. The original eager-key CUDA recursion
 comparison hit the 5 GiB allocation limit during setup. These measurements
 are from individual runs, not guarantees for other guests or systems.
 
@@ -181,3 +182,24 @@ overhead. The bounded allocator waits for queued frees and trims the current
 pool once after an allocation failure, then retries the original request.
 The bounded CUDA recursion server also builds compose and deferred keys
 on demand rather than retaining every arity at startup.
+
+### On-demand keys: initial measurements
+
+RTX 4060 8 GiB, Windows, CUDA 12.8, 10 Rayon threads, two host buffers,
+64 Mi-element threshold, CPU codeword offload and GPU recursion enabled.
+One fresh process per row, allocation tracing on for standalone runs.
+Both the core and Normalize proofs verified in each trial.
+
+| Normalize backend | Pool MiB | Setup + prove | Verify | Peak dedicated MiB | Peak shared MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CUDA | 5120 | 0.791 s | 0.033 s | 2073 | 1092 |
+| CUDA | 5376 | 0.799 s | 0.036 s | 2073 | 1092 |
+| CUDA | 5632 | 0.803 s | 0.032 s | 2073 | 1092 |
+| CPU | 5120 | 20.261 s | 0.034 s | 1656 | 596 |
+
+The smallest passing pool was used for the complete bundled Fibonacci example.
+With allocation tracing disabled, it verified in 122.06 s including startup
+(114.18 s proof interval), peaking at 3294 MiB dedicated. The three standalone
+GPU timings differ by only 12 ms; this is not evidence of a speed advantage
+for a particular pool size. These trials do not isolate the effects of the
+allocator retry or caching changes individually.
