@@ -22,6 +22,11 @@ fn main() {
 
     sp1_core_executor::build::detect_executor();
 
+    // The portable runner executes in-process; it never loads an auxiliary binary.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        return;
+    }
+
     println!("cargo:rerun-if-env-changed={}", OVERRIDE_ENV_VAR);
 
     // =========================================================

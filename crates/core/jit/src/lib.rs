@@ -8,17 +8,20 @@ pub mod context;
 pub mod debug;
 pub mod instructions;
 mod macros;
+#[cfg(unix)]
 pub mod memory;
 pub mod risc;
+#[cfg(unix)]
 pub mod shm;
 
 use dynasmrt::ExecutableBuffer;
 use hashbrown::HashMap;
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::{
     collections::VecDeque,
     io,
     ops::{Deref, DerefMut},
-    os::fd::AsRawFd,
     ptr::NonNull,
     sync::{mpsc, Arc},
 };
@@ -29,8 +32,10 @@ pub use instructions::*;
 pub use risc::*;
 
 /// A function that accepts the memory pointer.
+#[cfg(unix)]
 pub type ExternFn = extern "C" fn(*mut JitContext);
 
+#[cfg(unix)]
 pub type EcallHandler = extern "C" fn(*mut JitContext) -> u64;
 
 /// A debugging utility to inspect registers
@@ -81,6 +86,7 @@ pub type DebugFn = extern "C" fn(u64);
 ///     // do stuff with the traces.
 /// }
 /// ```
+#[cfg(unix)]
 pub trait RiscvTranspiler:
     TraceCollector
     + ComputeInstructions
@@ -165,15 +171,18 @@ pub trait Debuggable {
 }
 
 /// A trait representing JIT memory.
+#[cfg(unix)]
 pub trait JitMemory: Sized + Deref<Target = [u8]> + DerefMut + AsRawFd {
     fn new(memory_size: usize) -> Self;
 }
 
 /// A JIT memory that is also resetable
+#[cfg(unix)]
 pub trait JitResetableMemory: JitMemory {
     fn reset(&mut self);
 }
 
+#[cfg(unix)]
 impl<T: RiscvTranspiler> Debuggable for T {
     // Useful only for debugging.
     fn print_ctx(&mut self) {

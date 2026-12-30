@@ -1,4 +1,6 @@
+#[cfg(unix)]
 pub mod debug;
+#[cfg(unix)]
 pub use debug::DebugBackend;
 
 #[cfg(sp1_native_executor_available)]

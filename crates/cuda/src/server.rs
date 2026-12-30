@@ -1,6 +1,6 @@
 #![allow(unused)]
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(unix, target_arch = "x86_64"))]
 mod native {
     use crate::CudaClientError;
     use std::{
@@ -225,6 +225,30 @@ mod native {
     /// The name of the systemd unit for the given CUDA device id.
     fn unit_name(cuda_id: u32) -> String {
         format!("sp1-gpu-server-{cuda_id}")
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod native {
+    use crate::CudaClientError;
+    use std::{io, path::PathBuf};
+    use tokio::process::{Child, Command};
+
+    pub(crate) async fn start_server(cuda_id: u32) -> Result<Child, CudaClientError> {
+        let path = std::env::var_os("SP1_LOCAL_GPU_SERVER")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or_else(|| {
+                CudaClientError::new_connect(
+                    io::Error::new(io::ErrorKind::InvalidInput, "missing absolute server path"),
+                    "Set SP1_LOCAL_GPU_SERVER to the locally built sp1-gpu-server.exe",
+                )
+            })?;
+        Command::new(path)
+            .env("CUDA_VISIBLE_DEVICES", cuda_id.to_string())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| CudaClientError::new_connect(e, "Could not start sp1-gpu-server.exe"))
     }
 }
 

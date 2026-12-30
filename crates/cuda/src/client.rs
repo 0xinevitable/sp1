@@ -11,9 +11,12 @@ use std::{
     sync::{Arc, LazyLock, Weak},
     time::Duration,
 };
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient as GpuStream};
+#[cfg(unix)]
+use tokio::net::UnixStream as GpuStream;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
     process::Child,
     sync::Mutex,
 };
@@ -77,13 +80,13 @@ impl CudaClient {
         }
     }
 
-    async fn lock(&self) -> tokio::sync::MutexGuard<'_, UnixStream> {
+    async fn lock(&self) -> tokio::sync::MutexGuard<'_, GpuStream> {
         self.inner.stream.as_ref().expect("expected a valid stream").lock().await
     }
 }
 
 impl CudaClient {
-    /// Connects to the server at the socket given by [`socket_path`].
+    /// Connects to the server on the local IPC endpoint.
     pub(crate) async fn connect(cuda_id: u32) -> Result<Self, CudaClientError> {
         CudaClientInner::connect(cuda_id).await
     }
@@ -103,25 +106,25 @@ impl CudaClient {
     /// Sends a [`Request`] message to the server.
     pub(crate) async fn send(
         &self,
-        stream: &mut UnixStream,
+        stream: &mut GpuStream,
         request: Request,
     ) -> Result<(), CudaClientError> {
         self.inner.send(stream, request).await
     }
 
     /// Reads a [`Response`] message from the server.
-    pub(crate) async fn recv(&self, stream: &mut UnixStream) -> Result<Response, CudaClientError> {
+    pub(crate) async fn recv(&self, stream: &mut GpuStream) -> Result<Response, CudaClientError> {
         self.inner.recv(stream).await
     }
 }
 
 struct CudaClientInner {
-    stream: Option<Mutex<UnixStream>>,
+    stream: Option<Mutex<GpuStream>>,
     _child: Child,
 }
 
 impl CudaClientInner {
-    /// Connects to the server at the socket given by [`socket_path`].
+    /// Connects to the server on the local IPC endpoint.
     pub(crate) async fn connect(cuda_id: u32) -> Result<CudaClient, CudaClientError> {
         // See if theres a global client still alive.
         // This may be in other instance of the client, or a proving key!
@@ -137,7 +140,11 @@ impl CudaClientInner {
         let child = crate::server::start_server(cuda_id).await?;
 
         // Connect to the server we just started.
-        let connection = Self::connect_inner(cuda_id).await?;
+        #[cfg(unix)]
+        let endpoint = socket_path(cuda_id);
+        #[cfg(windows)]
+        let endpoint = pipe_path(child.id().expect("new child has an id"), cuda_id);
+        let connection = Self::connect_inner(endpoint).await?;
         let inner = CudaClientInner { stream: Some(Mutex::new(connection)), _child: child };
 
         let inner = Arc::new(inner);
@@ -147,11 +154,9 @@ impl CudaClientInner {
     }
 
     /// Connects to the server at [`CUDA_SOCKET`], retrying if the server is not running yet.
-    async fn connect_inner(cuda_id: u32) -> Result<UnixStream, CudaClientError> {
-        let socket_path = socket_path(cuda_id);
-
+    async fn connect_inner(socket_path: PathBuf) -> Result<GpuStream, CudaClientError> {
         // Retry a few times, just in case the server hasnt started yet.
-        for _ in 0..10 {
+        for _ in 0..if cfg!(windows) { 150 } else { 10 } {
             let Ok(this) = Self::connect_once(&socket_path).await else {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
@@ -166,8 +171,12 @@ impl CudaClientInner {
     }
 
     /// Connects to the server at the given path.
-    async fn connect_once(path: &Path) -> Result<UnixStream, CudaClientError> {
-        let stream = UnixStream::connect(path).await.map_err(|e| {
+    async fn connect_once(path: &Path) -> Result<GpuStream, CudaClientError> {
+        #[cfg(unix)]
+        let result = GpuStream::connect(path).await;
+        #[cfg(windows)]
+        let result = ClientOptions::new().open(path);
+        let stream = result.map_err(|e| {
             CudaClientError::new_connect(e, "Could not connect to `sp1-gpu-server` socket")
         })?;
 
@@ -177,7 +186,7 @@ impl CudaClientInner {
     /// Sends a [`Request`] message to the server.
     pub(crate) async fn send(
         &self,
-        stream: &mut UnixStream,
+        stream: &mut GpuStream,
         request: Request,
     ) -> Result<(), CudaClientError> {
         let request_bytes = bincode::serialize(&request).map_err(CudaClientError::Serialize)?;
@@ -190,7 +199,7 @@ impl CudaClientInner {
     }
 
     /// Reads a [`Response`] message from the server.
-    pub(crate) async fn recv(&self, stream: &mut UnixStream) -> Result<Response, CudaClientError> {
+    pub(crate) async fn recv(&self, stream: &mut GpuStream) -> Result<Response, CudaClientError> {
         // Read the length of the response.
         let mut len_le = [0; 4];
         stream.read_exact(&mut len_le).await.map_err(CudaClientError::Read)?;
@@ -207,7 +216,14 @@ impl CudaClientInner {
     }
 }
 
+/// Each Windows client starts its own server process.
+#[cfg(windows)]
+pub fn pipe_path(pid: u32, cuda_id: u32) -> PathBuf {
+    format!(r"\\.\pipe\sp1-cuda-{pid}-{cuda_id}").into()
+}
+
 /// The socket path for the given CUDA device id.
+#[cfg(unix)]
 pub fn socket_path(cuda_id: u32) -> PathBuf {
     const CUDA_SOCKET_BASE: &str = "/tmp/sp1-cuda-";
 

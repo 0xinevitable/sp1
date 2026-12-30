@@ -1,8 +1,7 @@
 use sp1_core_executor::SP1Context;
-use sp1_cuda::{
-    api::{Request, Response},
-    client::socket_path,
-};
+use sp1_cuda::api::{Request, Response};
+#[cfg(unix)]
+use sp1_cuda::client::socket_path;
 use sp1_gpu_cudart::TaskScope;
 use sp1_gpu_prover::cuda_worker_builder_with_machine;
 use sp1_primitives::Elf;
@@ -10,12 +9,13 @@ use sp1_prover::worker::{SP1LocalNode, SP1LocalNodeBuilder};
 use sp1_prover::SP1VerifyingKey;
 use std::collections::HashMap;
 use std::sync::Arc;
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::{NamedPipeServer as GpuStream, ServerOptions};
+#[cfg(unix)]
+use tokio::net::{UnixListener, UnixStream as GpuStream};
 
 use std::io;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
-};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// A cached proving key and verifying key.
 #[derive(Clone)]
@@ -37,7 +37,25 @@ struct ConnectionCtx {
 }
 
 impl Server {
+    // One SDK-owned process per client. The pipe closes when the client exits.
+    #[cfg(windows)]
+    pub async fn run(self, task_scope: TaskScope) {
+        let path = sp1_cuda::client::pipe_path(std::process::id(), self.cuda_device_id);
+        let mut stream = ServerOptions::new()
+            .first_pipe_instance(true)
+            .reject_remote_clients(true)
+            .create(path)
+            .expect("create local CUDA pipe");
+        stream.connect().await.expect("accept CUDA client");
+        if let Err(err) = Self::handle_connection(task_scope, &mut stream).await {
+            if !matches!(err.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof) {
+                tracing::error!("CUDA pipe failed: {err}");
+            }
+        }
+    }
+
     /// Run the server, indefinitely.
+    #[cfg(unix)]
     pub async fn run(self, task_scope: TaskScope) {
         eprintln!(
             "Running sp1-gpu-server {} with device {}",
@@ -94,7 +112,7 @@ impl Server {
 
     async fn handle_connection(
         task_scope: TaskScope,
-        stream: &mut UnixStream,
+        stream: &mut GpuStream,
     ) -> Result<(), io::Error> {
         let mut ctx =
             ConnectionCtx { pk_cache: Default::default(), prover: Default::default(), task_scope };
@@ -193,7 +211,7 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-async fn send_response(stream: &mut UnixStream, response: Response) -> Result<(), io::Error> {
+async fn send_response(stream: &mut GpuStream, response: Response) -> Result<(), io::Error> {
     let response_bytes = bincode::serialize(&response).unwrap();
     let len = response_bytes.len() as u32;
     stream.write_all(&len.to_le_bytes()).await?;

@@ -1,7 +1,9 @@
 use crate::{debug, ElfInfo, Interrupt, MemValue, PageProtValue, RiscRegister, TraceChunkHeader};
 use memmap2::{MmapMut, MmapOptions};
 use sp1_primitives::consts::{PROT_READ, PROT_WRITE};
-use std::{collections::VecDeque, io, os::fd::RawFd, ptr::NonNull, sync::mpsc};
+#[cfg(unix)]
+use std::os::fd::RawFd;
+use std::{collections::VecDeque, io, ptr::NonNull, sync::mpsc};
 
 /// Number of u32 words in the public value digest emitted by `COMMIT` syscalls.
 ///
@@ -131,6 +133,7 @@ pub trait SyscallContext {
     fn maybe_delete_profiler_symbols<I: Iterator<Item = u64>>(&mut self, iter: I);
 }
 
+#[cfg(unix)]
 impl SyscallContext for JitContext {
     #[inline]
     fn bump_memory_clk(&mut self) {
@@ -355,6 +358,7 @@ impl SyscallContext for JitContext {
     }
 }
 
+#[cfg(unix)]
 #[repr(C)]
 #[derive(Debug)]
 pub struct JitContext {
@@ -396,6 +400,7 @@ pub struct JitContext {
     pub public_value_digest: [u32; PUBLIC_VALUE_DIGEST_WORDS],
 }
 
+#[cfg(unix)]
 impl JitContext {
     /// # Safety
     /// - todo
@@ -523,6 +528,7 @@ impl JitContext {
 
 /// The saved context of the JIT runtime, when entering the unconstrained context.
 #[derive(Debug)]
+#[cfg(unix)]
 pub struct UnconstrainedCtx {
     // An COW version of the memory.
     pub cow_memory: MmapMut,
@@ -541,10 +547,12 @@ pub struct UnconstrainedCtx {
 /// A type representing the memory of the emulated program.
 ///
 /// This is used to read and write to the memory in precompile impls.
+#[cfg(unix)]
 pub struct ContextMemory<'a> {
     ctx: &'a mut JitContext,
 }
 
+#[cfg(unix)]
 impl<'a> ContextMemory<'a> {
     /// Create a new memory view.
     ///

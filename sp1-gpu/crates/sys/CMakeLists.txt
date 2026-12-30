@@ -3,6 +3,11 @@ project(sp1-gpu-cuda LANGUAGES CXX CUDA)
 
 # Require CUDA 12.0+
 find_package(CUDAToolkit 12.0 REQUIRED)
+if(WIN32)
+    # Cargo links the installed static archive outside CMake and needs the
+    # selected toolkit's import libraries (normally CUDA_PATH/lib/x64).
+    file(WRITE "${CMAKE_BINARY_DIR}/cuda-lib-dir.txt" "${CUDAToolkit_LIBRARY_DIR}")
+endif()
 
 if(NVIDIA_NTT)
     if(CUDAToolkit_VERSION VERSION_LESS 12.8)
@@ -27,7 +32,9 @@ set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 
 # Don't use response files for CUDA includes - this breaks clangd IDE support
 # because clangd can't parse the --options-file flag
-set(CMAKE_CUDA_USE_RESPONSE_FILE_FOR_INCLUDES OFF)
+if(NOT WIN32)
+    set(CMAKE_CUDA_USE_RESPONSE_FILE_FOR_INCLUDES OFF)
+endif()
 
 # Architecture flags
 # sm_100 / sm_120 (Blackwell) require CUDA 12.8+; older toolchains can't compile them.
@@ -51,9 +58,14 @@ endif()
 set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -default-stream=per-thread")
 set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} --expt-relaxed-constexpr")
 set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -lineinfo")
-set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -Xcompiler -fopenmp")
-# -fPIC (not -fPIE): the static archive may be linked into a cdylib downstream.
-set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -Xcompiler -fPIC")
+if(MSVC)
+    set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -Xcompiler=/bigobj,/openmp,/Zc:__cplusplus")
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+else()
+    set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -Xcompiler -fopenmp")
+    # -fPIC (not -fPIE): the static archive may be linked into a cdylib downstream.
+    set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -Xcompiler -fPIC")
+endif()
 
 # Relocatable device code (-rdc=true) for cross-file device function calls.
 # Setting the variable here initializes CUDA_SEPARABLE_COMPILATION on every
@@ -142,13 +154,12 @@ set_target_properties(sys-cuda PROPERTIES
     CUDA_RESOLVE_DEVICE_SYMBOLS ON
 )
 
-if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 13.0)
-    # nothing needed
-else()
-    target_link_libraries(sys-cuda PRIVATE
-        CUDA::cudart
-        CUDA::nvToolsExt
-    )
+if(CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 13.0)
+    target_link_libraries(sys-cuda PRIVATE CUDA::cudart)
+    # Windows toolkits may only ship the header-only NVTX3 used by stream.cu.
+    if(TARGET CUDA::nvToolsExt AND NOT WIN32)
+        target_link_libraries(sys-cuda PRIVATE CUDA::nvToolsExt)
+    endif()
 endif()
 
 # Install rule

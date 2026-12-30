@@ -71,16 +71,14 @@ fn cbindgen_builder() -> cbindgen::Builder {
         .with_crate(env::var("CARGO_MANIFEST_DIR").unwrap())
 }
 
-/// Place a relative symlink pointing to `original` at `link`.
+/// IDE links are optional. Windows may require elevation even for file symlinks.
+#[cfg(unix)]
 fn rel_symlink_file<P, Q>(original: P, link: Q)
 where
     P: AsRef<std::path::Path>,
     Q: AsRef<std::path::Path>,
 {
-    #[cfg(unix)]
     use std::os::unix::fs::symlink;
-    #[cfg(windows)]
-    use std::os::windows::fs::symlink_file as symlink;
 
     let target_dir = link.as_ref().parent().unwrap();
     fs::create_dir_all(target_dir).unwrap();
@@ -140,18 +138,16 @@ fn main() {
     println!("cargo:rerun-if-env-changed=OPT_LEVEL");
     println!("cargo:rerun-if-env-changed=DEBUG");
     println!("cargo:rerun-if-env-changed=CUDA_ARCHS");
+    println!("cargo:rerun-if-env-changed=CUDA_PATH");
+    println!("cargo:rerun-if-env-changed=CUDACXX");
     println!("cargo:rerun-if-env-changed=CUPQC_SDK_DIR");
     println!("cargo:rerun-if-env-changed=PROFILE_DEBUG_DATA");
-
-    // The crate directory.
-    let crate_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
 
     // The output directory, where built artifacts should be placed.
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
     // The directory to place headers into.
     let out_include_dir = out_dir.join("include");
-    const INCLUDE_DIRNAME: &str = "include";
 
     // Generate cbindgen headers BEFORE building with CMake
     let cbindgen_hpp = "sp1-gpu-cbindgen.hpp";
@@ -160,7 +156,9 @@ fn main() {
     match cbindgen_builder().generate() {
         Ok(bindings) => {
             fs::create_dir_all(&out_include_dir).unwrap();
-            if bindings.write_to_file(&header_path) {
+            let _changed = bindings.write_to_file(&header_path);
+            #[cfg(unix)]
+            if _changed {
                 // Symlink header into `target/include` for IDE purposes
                 let mut dir = out_dir.clone();
                 while !dir.ends_with("target") {
@@ -169,7 +167,7 @@ fn main() {
                     }
                 }
                 if dir.ends_with("target") {
-                    rel_symlink_file(&header_path, dir.join(INCLUDE_DIRNAME).join(cbindgen_hpp));
+                    rel_symlink_file(&header_path, dir.join("include").join(cbindgen_hpp));
                 }
             }
         }
@@ -189,6 +187,18 @@ fn main() {
 
     // Build using CMake
     let mut cmake_config = cmake::Config::new(".");
+    let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    if windows {
+        assert_eq!(
+            env::var("TARGET").as_deref(),
+            Ok("x86_64-pc-windows-msvc"),
+            "The Windows CUDA backend requires the x86_64 MSVC toolchain"
+        );
+        assert!(
+            env::var_os("CARGO_FEATURE_NVIDIA_NTT").is_none(),
+            "Windows CUDA builds require the default sppark backend"
+        );
+    }
 
     let cupqc_sdk_dir = env::var_os("CARGO_FEATURE_NVIDIA_NTT").map(|_| {
         let sdk_dir = env::var_os("CUPQC_SDK_DIR")
@@ -235,10 +245,14 @@ fn main() {
     let dst = cmake_config.build();
 
     // Symlink compile_commands.json to project root for clangd
-    let compile_commands_src = dst.join("build").join("compile_commands.json");
-    if compile_commands_src.exists() {
-        let project_root = crate_dir.join("../..").canonicalize().unwrap();
-        rel_symlink_file(&compile_commands_src, project_root.join("compile_commands.json"));
+    #[cfg(unix)]
+    {
+        let compile_commands_src = dst.join("build").join("compile_commands.json");
+        if compile_commands_src.exists() {
+            let crate_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+            let project_root = crate_dir.join("../..").canonicalize().unwrap();
+            rel_symlink_file(&compile_commands_src, project_root.join("compile_commands.json"));
+        }
     }
 
     // Link the library
@@ -254,8 +268,11 @@ fn main() {
     // `CUDA_PATH` re-emits the link-search lines — otherwise a stale cached
     // path (e.g. `/usr/local/cuda` pointing at a newer toolkit than nvcc)
     // fails to link with undefined cudart symbols.
-    println!("cargo:rerun-if-env-changed=CUDA_PATH");
-    if let Ok(cuda_path) = env::var("CUDA_PATH") {
+    if windows {
+        // CMake resolves the actual toolkit even when nvcc is only available on PATH.
+        let lib_dir = fs::read_to_string(dst.join("build/cuda-lib-dir.txt")).unwrap();
+        println!("cargo:rustc-link-search=native={}", lib_dir.trim());
+    } else if let Ok(cuda_path) = env::var("CUDA_PATH") {
         println!("cargo:rustc-link-search=native={cuda_path}/lib64");
         println!("cargo:rustc-link-search=native={cuda_path}/lib");
     } else {
@@ -267,9 +284,11 @@ fn main() {
     println!("cargo:rustc-link-lib=cudadevrt");
 
     // Link system libraries
-    println!("cargo:rustc-link-lib=stdc++");
-    println!("cargo:rustc-link-lib=gomp");
-    println!("cargo:rustc-link-lib=dl");
+    if !windows {
+        println!("cargo:rustc-link-lib=stdc++");
+        println!("cargo:rustc-link-lib=gomp");
+        println!("cargo:rustc-link-lib=dl");
+    }
 
     // Add include directories for compilation if needed
     println!("cargo:include={}", out_include_dir.display());
