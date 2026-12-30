@@ -101,3 +101,7 @@ path = "src/bin/composed_workflow.rs"
 [[bin]]
 name = "recursion-bench"
 path = "src/bin/recursion_bench.rs"
+
+[[bin]]
+name = "normalize-bench"
+path = "src/bin/normalize_bench.rs"

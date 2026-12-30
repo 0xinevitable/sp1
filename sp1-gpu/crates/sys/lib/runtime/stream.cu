@@ -2,6 +2,8 @@
 
 #include <cuda.h>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <nvtx3/nvToolsExt.h>
 #include <cuda_runtime.h>
 
@@ -84,21 +86,45 @@ extern "C" rustCudaError_t cuda_stream_wait_event(cudaStream_t stream, cudaEvent
 // Async memory operations.
 
 extern "C" rustCudaError_t cuda_malloc_async(void** devPtr, size_t size, cudaStream_t stream) {
+    static const bool bounded = [] {
+        const char* value = std::getenv("SP1_GPU_6G");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    static const bool trace = [] {
+        const char* value = std::getenv("SP1_GPU_ALLOC_TRACE");
+        return value && std::strcmp(value, "1") == 0;
+    }();
     auto result = cudaMallocAsync(devPtr, size, stream);
-    if (result != cudaSuccess) {
-        int device = 0;
-        cudaMemPool_t pool;
-        uint64_t used = 0, reserved = 0;
-        if (cudaGetDevice(&device) == cudaSuccess &&
-            cudaDeviceGetMemPool(&pool, device) == cudaSuccess) {
+    if (result == cudaSuccess && !trace) return CUDA_SUCCESS_CSL;
+    int device = 0;
+    cudaMemPool_t pool;
+    bool has_pool = cudaGetDevice(&device) == cudaSuccess &&
+                    cudaDeviceGetMemPool(&pool, device) == cudaSuccess;
+    auto report = [&](const char* event) {
+        uint64_t used = 0, reserved = 0, peak = 0;
+        if (has_pool) {
             cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, &used);
             cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemCurrent, &reserved);
+            cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemHigh, &peak);
         }
-        std::fprintf(stderr, "SP1_GPU_ALLOC requested=%zu used=%llu reserved=%llu error=%s\n",
-                     size, (unsigned long long)used, (unsigned long long)reserved,
-                     cudaGetErrorString(result));
-        return rustCudaError_t{cudaGetErrorString(result)};
+        std::fprintf(stderr, "SP1_GPU_ALLOC event=%s requested=%zu used=%llu reserved=%llu peak=%llu status=%s\n",
+            event, size, (unsigned long long)used, (unsigned long long)reserved,
+            (unsigned long long)peak, cudaGetErrorString(result));
+    };
+    if (result == cudaErrorMemoryAllocation && bounded && has_pool) {
+        report("pressure");
+        // Retry once after outstanding frees. Never enlarge the pool or
+        // substitute a host pointer for a device pointer.
+        (void)cudaGetLastError();
+        CUDA_OK(cudaDeviceSynchronize());
+        CUDA_OK(cudaMemPoolTrimTo(pool, 0));
+        result = cudaMallocAsync(devPtr, size, stream);
+        report("retry");
+    } else {
+        report(result == cudaSuccess ? "alloc" : "error");
     }
+    if (result == cudaErrorMemoryAllocation) return CUDA_OUT_OF_MEMORY;
+    if (result != cudaSuccess) return rustCudaError_t{cudaGetErrorString(result)};
     return CUDA_SUCCESS_CSL;
 }
 

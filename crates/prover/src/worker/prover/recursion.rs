@@ -244,9 +244,6 @@ impl<C: SP1ProverComponents>
             SP1CircuitWitness::Core(_) => anyhow::Ok(RecursionKeys::Program(program)),
             SP1CircuitWitness::Compress(input) => {
                 let arity = input.compress_val.vks_and_proofs.len();
-                let (pk, vk) = self.prover_data.compose_keys.get(&arity).cloned().ok_or(
-                    TaskError::Fatal(anyhow::anyhow!("Compose key not found for arity {}", arity)),
-                )?;
                 if let Some(record_write_dir) = &self.record_write_dir {
                     if arity == DEFAULT_ARITY
                         && !RECORDS_WRITTEN.load(std::sync::atomic::Ordering::Relaxed)
@@ -258,7 +255,14 @@ impl<C: SP1ProverComponents>
                         RECORDS_WRITTEN.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
-                anyhow::Ok(RecursionKeys::Exists(pk, vk))
+                if let Some(keys) = &self.prover_data.compose_keys {
+                    let (pk, vk) = keys.get(&arity).cloned().ok_or_else(|| {
+                        anyhow::anyhow!("Compose key not found for arity {}", arity)
+                    })?;
+                    anyhow::Ok(RecursionKeys::Exists(pk, vk))
+                } else {
+                    anyhow::Ok(RecursionKeys::Program(program))
+                }
             }
             SP1CircuitWitness::Deferred(_) => {
                 let keys = self
@@ -480,7 +484,26 @@ impl<A: ArtifactClient, C: SP1ProverComponents> SP1RecursionProver<A, C> {
 
             // Make the reduce programs and keys.
             let mut compose_programs = BTreeMap::new();
-            let mut compose_keys = BTreeMap::new();
+            // Cached CUDA proving keys retain preprocessed traces for every arity,
+            // even when a request only normalizes one shard. In bounded GPU recursion
+            // mode, build these traces under the shared proving permit per shard.
+            let on_demand = std::env::var("SP1_GPU_6G").as_deref() == Ok("1")
+                && std::env::var("SP1_GPU_RECURSION").as_deref() == Ok("1");
+            if on_demand {
+                eprintln!("SP1_GPU_RECURSION_KEYS mode=on_demand");
+            }
+            let mut compose_keys = (!on_demand).then(BTreeMap::new);
+            let setup_key = |program: Arc<RecursionProgram<SP1Field>>| {
+                let (tx, rx) = oneshot::channel();
+                let air_prover = compress_prover.clone();
+                tokio::task::spawn(async move {
+                    let permits = ProverSemaphore::new(1);
+                    tx.send(air_prover.setup(program, permits).await).ok();
+                });
+                let (pk, vk) = rx.blocking_recv().unwrap();
+                // This dedicated setup permit is never shared with the proving pipeline.
+                (unsafe { pk.into_inner() }, vk)
+            };
 
             let vk_map_path = config.vk_map_file.as_ref().map(std::path::PathBuf::from);
 
@@ -505,20 +528,9 @@ impl<A: ArtifactClient, C: SP1ProverComponents> SP1RecursionProver<A, C> {
                 program.shape = Some(reduce_shape.shape.clone());
                 let program = Arc::new(program);
 
-                // Make the reduce keys.
-                let (tx, rx) = oneshot::channel();
-                tokio::task::spawn({
-                    let program = program.clone();
-                    let air_prover = compress_prover.clone();
-                    async move {
-                        let permits = ProverSemaphore::new(1);
-                        let (pk, vk) = air_prover.setup(program, permits).await;
-                        tx.send((pk, vk)).ok();
-                    }
-                });
-                let (pk, vk) = rx.blocking_recv().unwrap();
-                let pk = unsafe { pk.into_inner() };
-                compose_keys.insert(arity, (pk, vk));
+                if let Some(keys) = &mut compose_keys {
+                    keys.insert(arity, setup_key(program.clone()));
+                }
                 compose_programs.insert(arity, program);
             }
 
@@ -532,19 +544,7 @@ impl<A: ArtifactClient, C: SP1ProverComponents> SP1RecursionProver<A, C> {
             );
             deferred_program.shape = Some(reduce_shape.shape.clone());
             let deferred_program = Arc::new(deferred_program);
-            let (tx, rx) = oneshot::channel();
-            tokio::task::spawn({
-                let program = deferred_program.clone();
-                let air_prover = compress_prover.clone();
-                async move {
-                    let permits = ProverSemaphore::new(1);
-                    let (pk, vk) = air_prover.setup(program, permits).await;
-                    tx.send((pk, vk)).ok();
-                }
-            });
-            let (pk, vk) = rx.blocking_recv().unwrap();
-            let pk = unsafe { pk.into_inner() };
-            let deferred_keys = (pk, vk);
+            let deferred_keys = (!on_demand).then(|| setup_key(deferred_program.clone()));
 
             let prover_data = Arc::new(RecursionProverData {
                 recursion_vks,
@@ -552,7 +552,7 @@ impl<A: ArtifactClient, C: SP1ProverComponents> SP1RecursionProver<A, C> {
                 compose_programs,
                 compose_keys,
                 deferred_program,
-                deferred_keys: Some(deferred_keys),
+                deferred_keys,
             });
 
             let compress_verifier = C::compress_verifier();
@@ -951,7 +951,7 @@ pub struct RecursionProverData<C: SP1ProverComponents> {
     recursion_vks: RecursionVks,
     reduce_shape: SP1RecursionProofShape,
     compose_programs: BTreeMap<usize, Arc<RecursionProgram<SP1Field>>>,
-    compose_keys: BTreeMap<usize, CompressKeys<C>>,
+    compose_keys: Option<BTreeMap<usize, CompressKeys<C>>>,
     deferred_program: Arc<RecursionProgram<SP1Field>>,
     deferred_keys: Option<CompressKeys<C>>,
 }

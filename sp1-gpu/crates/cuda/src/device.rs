@@ -69,3 +69,30 @@ macro_rules! args {
         ]
     };
 }
+
+/// Install a bounded pool before any CUDA workers start (one visible device).
+/// This limit excludes driver and non-pool allocations.
+pub fn install_bounded_pool() {
+    let limit = match std::env::var("SP1_GPU_POOL_MIB") {
+        Err(std::env::VarError::NotPresent) => 5120usize,
+        Ok(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|v| matches!(v, 5120 | 5376 | 5632))
+            .expect("SP1_GPU_POOL_MIB must be 5120, 5376 or 5632"),
+        Err(_) => panic!("invalid SP1_GPU_POOL_MIB encoding"),
+    };
+    static INSTALLED: OnceLock<usize> = OnceLock::new();
+    let actual = INSTALLED.get_or_init(|| {
+        // SAFETY: initialization runs once before the process starts workers.
+        unsafe {
+            CudaError::result_from_ffi(sp1_gpu_sys::runtime::cuda_install_bounded_pool(
+                limit << 20,
+            ))
+            .expect("install bounded CUDA memory pool");
+        }
+        eprintln!("SP1_GPU_BUDGET pool_mib={limit} target_mib=6144");
+        limit
+    });
+    assert_eq!(*actual, limit, "cannot resize a live process pool");
+}
