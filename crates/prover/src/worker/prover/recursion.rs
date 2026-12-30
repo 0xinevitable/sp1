@@ -715,6 +715,7 @@ impl<A: ArtifactClient, C: SP1ProverComponents> SP1RecursionProver<A, C> {
         let [wrap_proof_artifact] = outputs.try_into().unwrap();
 
         let metrics = ProverMetrics::new();
+        let mut profile = metrics.start("shrink_wrap");
 
         let compress_proof = self
             .artifact_client
@@ -722,6 +723,7 @@ impl<A: ArtifactClient, C: SP1ProverComponents> SP1RecursionProver<A, C> {
             .instrument(tracing::debug_span!("download compress proof"))
             .await?;
 
+        profile.phase("shrink");
         let shrink_proof = self
             .shrink_prover
             .prove(compress_proof, &metrics)
@@ -731,7 +733,9 @@ impl<A: ArtifactClient, C: SP1ProverComponents> SP1RecursionProver<A, C> {
         tracing::debug_span!("verify shrink proof")
             .in_scope(|| self.shrink_prover.verify(&shrink_proof))?;
 
+        profile.phase("wrap_setup");
         let wrap_prover = self.wrap_prover().await?;
+        profile.phase("wrap");
         let wrap_proof = wrap_prover
             .prove(shrink_proof, &metrics)
             .instrument(tracing::info_span!("prove wrap"))
@@ -744,11 +748,13 @@ impl<A: ArtifactClient, C: SP1ProverComponents> SP1RecursionProver<A, C> {
             .instrument(tracing::debug_span!("upload wrap proof"))
             .await?;
 
+        profile.finish(metrics.gpu_ms());
         Ok(metrics.to_metadata())
     }
 
     pub async fn run_groth16(&self, request: RawTaskRequest) -> Result<(), TaskError> {
         let RawTaskRequest { inputs, outputs, .. } = request;
+        let mut profile = ProverMetrics::new().start("groth16");
         let [wrap_proof_artifact] = inputs.try_into().unwrap();
         let [groth16_proof_artifact] = outputs.try_into().unwrap();
 
@@ -758,10 +764,12 @@ impl<A: ArtifactClient, C: SP1ProverComponents> SP1RecursionProver<A, C> {
             .instrument(tracing::debug_span!("download wrap proof"))
             .await?;
 
+        profile.phase("artifacts");
         let build_dir = try_build_groth16_artifacts_dir(&wrap_proof.vk, &wrap_proof.proof)
             .await
             .map_err(TaskError::Fatal)?;
 
+        profile.phase("prove_and_verify");
         let groth16_proof = tokio::task::spawn_blocking(move || -> Result<_, anyhow::Error> {
             let SP1WrapProof { vk, proof } = wrap_proof;
             let input = SP1ShapedWitnessValues {
@@ -814,6 +822,7 @@ impl<A: ArtifactClient, C: SP1ProverComponents> SP1RecursionProver<A, C> {
             .upload(&groth16_proof_artifact, groth16_proof)
             .instrument(tracing::debug_span!("upload groth16 proof"))
             .await?;
+        profile.finish(0);
         Ok(())
     }
 
