@@ -189,6 +189,12 @@ fn main() {
     let mut cmake_config = cmake::Config::new(".");
     let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     if windows {
+        // Visual Studio generators skip the CUDA device link on static libraries.
+        // Use an x64 Developer shell so Ninja sees the MSVC headers and libraries.
+        cmake_config.generator("Ninja").define("CMAKE_CXX_COMPILER", "cl.exe");
+        if let Some(root) = env::var_os("CUDA_PATH") {
+            cmake_config.define("CMAKE_CUDA_COMPILER", PathBuf::from(root).join("bin/nvcc.exe"));
+        }
         assert_eq!(
             env::var("TARGET").as_deref(),
             Ok("x86_64-pc-windows-msvc"),

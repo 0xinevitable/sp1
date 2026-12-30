@@ -1,3 +1,6 @@
+#[cfg(windows)]
+pub mod windows_pipe;
+
 /// The shared API between the client and server.
 pub mod api;
 

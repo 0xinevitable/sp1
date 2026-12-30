@@ -145,6 +145,17 @@ impl CudaClientInner {
         #[cfg(windows)]
         let endpoint = pipe_path(child.id().expect("new child has an id"), cuda_id);
         let connection = Self::connect_inner(endpoint).await?;
+        #[cfg(windows)]
+        {
+            let pid = crate::windows_pipe::server_process_id(&connection)
+                .map_err(|e| CudaClientError::new_connect(e, "Cannot identify GPU pipe server"))?;
+            if Some(pid) != child.id() {
+                return Err(CudaClientError::new_connect(
+                    std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+                    "Unexpected GPU pipe process",
+                ));
+            }
+        }
         let inner = CudaClientInner { stream: Some(Mutex::new(connection)), _child: child };
 
         let inner = Arc::new(inner);

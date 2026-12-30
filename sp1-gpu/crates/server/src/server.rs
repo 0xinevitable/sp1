@@ -10,7 +10,7 @@ use sp1_prover::SP1VerifyingKey;
 use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(windows)]
-use tokio::net::windows::named_pipe::{NamedPipeServer as GpuStream, ServerOptions};
+use tokio::net::windows::named_pipe::NamedPipeServer as GpuStream;
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream as GpuStream};
 
@@ -41,11 +41,7 @@ impl Server {
     #[cfg(windows)]
     pub async fn run(self, task_scope: TaskScope) {
         let path = sp1_cuda::client::pipe_path(std::process::id(), self.cuda_device_id);
-        let mut stream = ServerOptions::new()
-            .first_pipe_instance(true)
-            .reject_remote_clients(true)
-            .create(path)
-            .expect("create local CUDA pipe");
+        let mut stream = sp1_cuda::windows_pipe::bind(&path).expect("create local CUDA pipe");
         stream.connect().await.expect("accept CUDA client");
         if let Err(err) = Self::handle_connection(task_scope, &mut stream).await {
             if !matches!(err.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof) {
