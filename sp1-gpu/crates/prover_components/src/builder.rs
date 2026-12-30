@@ -52,13 +52,14 @@ pub fn local_gpu_opts() -> SP1CoreOpts {
         // A large guest can require more than 32 Mi elements for its program
         // columns alone. Preserve the low profile's 64 Mi default.
         if let Ok(value) = std::env::var("SP1_GPU_CORE_MIELEMENTS") {
-            let mib = value
+            let elements_mi = value
                 .parse::<u64>()
                 .ok()
-                .filter(|v| (32..=64).contains(v))
-                .expect("SP1_GPU_CORE_MIELEMENTS must be between 32 and 64");
-            plan.elements = mib << 20;
+                .filter(|v| (32..=128).contains(v))
+                .expect("SP1_GPU_CORE_MIELEMENTS must be between 32 and 128");
+            plan.elements = elements_mi << 20;
         }
+        eprintln!("SP1_GPU_SHARD elements={} cycle_estimate={}", plan.elements, plan.shard_size);
     }
     if profile == Some("low") {
         tracing::warn!(
