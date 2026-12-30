@@ -104,9 +104,15 @@ $env:SP1_GPU_PROFILE = '1'
   allocations. The pool does not control driver, library, WDDM or other
   process memory. Measure the process tree separately. The target describes
   memory usage on an 8 GiB-class device, not support for a 6 GiB device.
-- Core shards use CUDA with a 32 Mi-element threshold. Normalization,
+- Core shards use CUDA with a 64 Mi-element threshold. Set
+  `SP1_GPU_CORE_MIELEMENTS` to 32–64 for smaller guests. Leave it unset for
+  large guests: the program and fixed tables must fit in each shard. Normalization,
   reduction, shrink and wrap use the existing CPU provers. The final gnark
   stage still needs host RAM. This trades speed for device memory.
+  To compare with CUDA recursion under the **same** pool limit, set
+  `SP1_GPU_RECURSION=1`. It also puts shrink and wrap on CUDA with GKR
+  recomputation and LDE dropping. The fixed traces may not fit: on failure,
+  remove that override and return to CPU recursion.
 - CPU offload stores the reusable preprocessed codeword on the host,
   restores it for opening queries and defers the main codeword rebuild.
   It does not change the verifier. Copies and re-encoding take time.
@@ -115,8 +121,32 @@ $env:SP1_GPU_PROFILE = '1'
   Omit `--summary` for individual phase durations. Interrupted shards are
   listed separately. Wall times include waiting. Core normalize_wait overlaps
   recursion_normalize with the same ID; permit time is not GPU kernel time.
+  The shrink_wrap and groth16 rows are final stages, not extra core shards.
   Do not sum rows to obtain end-to-end time.
 
 Use the server's SP1_GPU_BUDGET and SP1_GPU_BACKEND startup lines to confirm
 the selected backend. The example verifies the proof before saving it. An
 allocation error, interrupted run, or profiler event alone is not a verified proof.
+
+### Single-run check on an RTX 4060 (8 GiB), Windows 10
+
+With the flags above, CPU recursion, 10 Rayon threads, 32 Mi elements and
+cached circuits, the bundled Fibonacci example verified a Groth16 proof in
+481.75 seconds including startup. The process tree peaked at 1,496 MiB
+dedicated and 340 MiB shared GPU memory (sampled separately). Physical RAM
+usage across the machine peaked at 31.68 GiB of 31.72 GiB. Leave host
+memory headroom; the GPU pool limit does not bound the CPU working set.
+
+| Phase | Measured time |
+| --- | ---: |
+| Core proving, two shards | 0.467 s |
+| CPU normalization, two shards | 41.611 s |
+| Reduction | 16.891 s |
+| Shrink | 7.970 s |
+| Wrap setup | 58.859 s |
+| Wrap | 226.106 s |
+| Groth16 generation and verification | 100.152 s |
+
+The 3-thread hybrid trial reached the 600 s limit. The CUDA recursion
+comparison hit the 5 GiB allocation limit during setup. These measurements
+are from individual runs, not guarantees for other guests or systems.
