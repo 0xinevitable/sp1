@@ -111,10 +111,16 @@ fn main() {
                 // Windows loads a DLL from beside the executable: copy it to where cargo puts
                 // binaries (target/<profile>) and tests (its deps/). A release ships it beside
                 // the binary that links this crate.
-                if let Some(profile_dir) = dest_path.ancestors().nth(3) {
-                    for dir in [profile_dir.to_path_buf(), profile_dir.join("deps")] {
-                        let _ = std::fs::copy(&dest, dir.join(format!("{lib_name}.dll")));
-                    }
+                // Cargo may insert additional hash directories below build/.
+                let profile_dir = dest_path.ancestors()
+                    .find(|dir| dir.file_name() == Some(std::ffi::OsStr::new("build")))
+                    .and_then(std::path::Path::parent)
+                    .expect("expected OUT_DIR below a Cargo build directory");
+                for dir in [profile_dir.to_path_buf(), profile_dir.join("deps")] {
+                    std::fs::create_dir_all(&dir).expect("create DLL destination");
+                    let dll = dir.join(format!("{lib_name}.dll"));
+                    std::fs::copy(&dest, &dll)
+                        .unwrap_or_else(|err| panic!("copy {}: {err}", dll.display()));
                 }
             } else {
                 println!("cargo:rustc-link-lib=static={lib_name}");
