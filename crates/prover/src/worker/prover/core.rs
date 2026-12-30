@@ -310,6 +310,7 @@ where
         // Keep the record id for reclamation after the proof is uploaded (below).
         let record_artifact = input.record.clone();
         let metrics = input.metrics.clone();
+        let mut profile = metrics.start("core");
 
         // On a re-delivery these inputs can be gone.
         // `recover_prove_shard_if_complete` handles that case.
@@ -332,6 +333,11 @@ where
             None
         };
 
+        profile.phase(match &record {
+            TraceData::Core(_) => "trace_core",
+            TraceData::Memory(_) => "trace_memory",
+            TraceData::Precompile(..) => "trace_precompile",
+        });
         let span = tracing::debug_span!("into_record");
         let (program, mut record, deferred_record, is_precompile) = tokio::task::spawn_blocking({
             let artifact_client = self.artifact_client.clone();
@@ -531,6 +537,7 @@ where
         .await
         .map_err(|e| TaskError::Fatal(e.into()))??;
 
+        profile.phase("dependencies");
         // Asynchronously upload the deferred record
         let deferred_upload_handle = deferred_record.map(|deferred_record| {
             let artifact_client = self.artifact_client.clone();
@@ -624,6 +631,7 @@ where
             None
         };
 
+        profile.phase("prove");
         // === Phase 2: Core Proving ===
         let permits = self.permits.clone();
 
@@ -663,6 +671,7 @@ where
         // Release the permit and update the metrics
         let duration = permit.release();
         metrics.increment_permit_time(duration);
+        profile.phase("postprocess");
 
         let vk_clone = common_input.vk.vk.clone();
         let proof_clone = proof.clone();
@@ -696,6 +705,7 @@ where
                 is_precompile,
             );
             let witness = SP1CircuitWitness::Core(input);
+            profile.phase("normalize_wait");
             self.recursion_prover
                 .submit_prove_shard(recursion_program, witness, output, metrics.clone())
                 .instrument(tracing::debug_span!("normalize prove shard"))
@@ -707,6 +717,7 @@ where
             self.artifact_client.upload(&output, proof).await?;
         }
 
+        profile.phase("cleanup");
         // Remove task reference for precompile artifacts only at successful completion
         if let Some(artifacts) = precompile_artifacts {
             for range in artifacts {
@@ -734,6 +745,7 @@ where
             .await?;
 
         // Get the metadata
+        profile.finish(duration.as_millis() as u64);
         let metadata = metrics.to_metadata();
         Ok(metadata)
     }

@@ -212,6 +212,12 @@ impl<C: SP1ProverComponents>
     ) -> Result<ProveRecursionTask<C>, TaskError> {
         let RecursionTask { program, witness, output, metrics, range_proofs_to_cleanup } = input?;
 
+        let mut profile = metrics.start(match &witness {
+            SP1CircuitWitness::Core(_) => "recursion_normalize",
+            SP1CircuitWitness::Compress(_) => "recursion_reduce",
+            SP1CircuitWitness::Deferred(_) => "recursion_deferred",
+            _ => "recursion_other",
+        });
         // Execute the runtime.
         let runtime_span = tracing::debug_span!("execute runtime").entered();
         let mut runtime =
@@ -268,7 +274,8 @@ impl<C: SP1ProverComponents>
             _ => unimplemented!(),
         })?;
 
-        Ok(ProveRecursionTask { record, keys, output, metrics, range_proofs_to_cleanup })
+        profile.phase("prove_queue");
+        Ok(ProveRecursionTask { record, keys, output, metrics, profile, range_proofs_to_cleanup })
     }
 }
 
@@ -281,6 +288,7 @@ enum RecursionKeys<C: SP1ProverComponents> {
 }
 
 pub struct ProveRecursionTask<C: SP1ProverComponents> {
+    profile: super::metric::ShardProfile,
     record: ExecutionRecord<SP1Field>,
     keys: RecursionKeys<C>,
     output: Artifact,
@@ -375,11 +383,19 @@ impl<A: ArtifactClient, C: SP1ProverComponents>
         input: Result<ProveRecursionTask<C>, TaskError>,
     ) -> Result<TaskMetadata, TaskError> {
         // Get the input or return an error
-        let ProveRecursionTask { record, keys, output, metrics, range_proofs_to_cleanup } = input?;
+        let ProveRecursionTask {
+            record,
+            keys,
+            output,
+            metrics,
+            mut profile,
+            range_proofs_to_cleanup,
+        } = input?;
+        let prior_permit_ms = metrics.gpu_ms();
+        profile.phase("prove");
         // Prove the shard
         let proof = self.prove_shard(keys, record, metrics.clone()).await?;
-        // Upload the proof
-
+        profile.phase("upload_cleanup");
         self.artifact_client.upload(&output, proof.clone()).await?;
         let metadata = metrics.to_metadata();
 
@@ -388,6 +404,7 @@ impl<A: ArtifactClient, C: SP1ProverComponents>
             proofs_to_cleanup.try_delete_proofs(&self.artifact_client).await?;
         }
 
+        profile.finish(metrics.gpu_ms().saturating_sub(prior_permit_ms));
         Ok(metadata)
     }
 }
@@ -625,8 +642,9 @@ impl<A: ArtifactClient, C: SP1ProverComponents> SP1RecursionProver<A, C> {
         program: Arc<RecursionProgram<SP1Field>>,
         witness: SP1CircuitWitness,
         output: Artifact,
-        metrics: ProverMetrics,
+        mut metrics: ProverMetrics,
     ) -> Result<RecursionProveSubmitHandle<A, C>, SubmitError> {
+        metrics.requeue();
         self.recursion_prover_pipeline()
             .submit(Ok(RecursionTask {
                 program,

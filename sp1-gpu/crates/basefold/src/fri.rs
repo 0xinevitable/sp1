@@ -107,8 +107,20 @@ where
 
         let (commitment, tcs_data) = self.tcs_prover.commit_tensors(&dst)?;
 
-        let codeword_mle = if drop_traces { None } else { Some(Arc::new(dst)) };
-        let prover_data = CudaStackedPcsProverData { merkle_tree_tcs_data: tcs_data, codeword_mle };
+        // Only the reusable preprocessed codeword goes to host RAM. Do not retain
+        // a second, much larger, main codeword in the low-memory configuration.
+        let (codeword_mle, host_codeword) = if drop_traces {
+            (None, None)
+        } else if use_preprocessed && std::env::var("SP1_GPU_CPU_OFFLOAD").as_deref() == Ok("1") {
+            (None, Some(Arc::new(DeviceTensor::copy_to_host(&dst)?)))
+        } else {
+            (Some(Arc::new(dst)), None)
+        };
+        let prover_data = CudaStackedPcsProverData {
+            merkle_tree_tcs_data: tcs_data,
+            codeword_mle,
+            host_codeword,
+        };
 
         Ok((commitment, prover_data))
     }
@@ -121,13 +133,29 @@ where
         codewords: Message<Tensor<Felt, TaskScope>>,
         evaluation_claims: Vec<GC::EF>,
     ) -> (Mle<GC::EF, TaskScope>, Tensor<GC::F, TaskScope>, GC::EF) {
+        self.batch_with_shape(
+            batching_coefficients,
+            mles,
+            codewords.iter().map(|c| c.sizes()[0]).sum(),
+            codewords.first().unwrap().sizes()[1],
+            evaluation_claims,
+        )
+    }
+
+    // The batched codeword is encoded from the batched MLE. Only the dimensions
+    // of the original codewords are needed until the opening queries are known.
+    fn batch_with_shape(
+        &self,
+        batching_coefficients: &Tensor<GC::EF>,
+        mles: &TraceDenseData<GC::F, TaskScope>,
+        total_num_polynomials: usize,
+        codeword_size: usize,
+        evaluation_claims: Vec<GC::EF>,
+    ) -> (Mle<GC::EF, TaskScope>, Tensor<GC::F, TaskScope>, GC::EF) {
         let log_stacking_height = self.log_height;
-        // Compute all the batch challenge powers.
-        let total_num_polynomials = codewords.iter().map(|c| c.sizes()[0]).sum::<usize>();
 
         // Compute the random linear combination of the MLEs of the columns of the matrices
         let num_variables = log_stacking_height;
-        let codeword_size = (codewords.first().unwrap()).sizes()[1];
         let scope: TaskScope = mles.backend().clone();
         // All three buffers below are fully overwritten by the kernels, so skip the zero-init.
         let mut batch_mle = Mle::new(Tensor::<GC::EF, TaskScope>::with_sizes_in(
@@ -329,40 +357,35 @@ where
         GC::Challenger: DeviceGrindingChallenger<Witness = GC::F>,
     {
         let scope = mles.dense().dense.backend().clone();
-        let mut codewords: Vec<Arc<Tensor<Felt, TaskScope>>> = Vec::new();
-        for data in prover_data.iter() {
-            if let Some(ref codeword) = data.codeword_mle {
-                codewords.push(codeword.clone());
-            } else {
-                // Codeword was dropped - this is always a main trace.
-                let mut dst = Tensor::<Felt, TaskScope>::with_sizes_in(
-                    [
-                        mles.dense().main_size() >> self.log_height,
-                        1 << (self.log_height as usize + self.config.log_blowup()),
-                    ],
-                    scope.clone(),
-                );
-                unsafe {
-                    dst.assume_init();
-                }
-
-                let encoder = CudaDftKoalaBear::default();
-                encode_batch(
-                    encoder,
-                    self.config.log_blowup as u32,
-                    mles.main_virtual_tensor(self.log_height),
-                    &mut dst,
-                )
-                .unwrap();
-
-                codewords.push(Arc::new(dst));
-            }
-        }
-
-        let total_num_polynomials = codewords.iter().map(|c| c.sizes()[0]).sum::<usize>();
+        let codeword_size = 1 << (self.log_height as usize + self.config.log_blowup());
+        let total_num_polynomials =
+            prover_data.iter().map(|d| d.merkle_tree_tcs_data.3).sum::<usize>();
         let num_batching_variables = total_num_polynomials.next_power_of_two().ilog2();
 
-        let encoded_messages: Message<_> = codewords.iter().cloned().collect();
+        let encode_main = || {
+            let mut dst = Tensor::<Felt, TaskScope>::with_sizes_in(
+                [mles.dense().main_size() >> self.log_height, codeword_size],
+                scope.clone(),
+            );
+            unsafe { dst.assume_init() };
+            encode_batch(
+                CudaDftKoalaBear::default(),
+                self.config.log_blowup as u32,
+                mles.main_virtual_tensor(self.log_height),
+                &mut dst,
+            )
+            .unwrap();
+            dst
+        };
+        // In offload mode, defer the dropped main codeword until the preceding
+        // preprocessed opening has released its staging allocation.
+        let offloaded = prover_data.iter().any(|data| data.host_codeword.is_some());
+        let codewords = prover_data
+            .iter()
+            .map(|data| {
+                data.codeword_mle.clone().or_else(|| (!offloaded).then(|| Arc::new(encode_main())))
+            })
+            .collect::<Vec<_>>();
 
         // Grind for batch randomness.
         let batch_grinding_witness =
@@ -372,8 +395,13 @@ where
         let batching_coefficients = partial_lagrange_blocking(&batching_point);
 
         // Batch the mles and codewords.
-        let (mle_batch, codeword_batch, batched_eval_claim) =
-            self.batch(&batching_coefficients, mles.dense(), encoded_messages, evaluation_claims);
+        let (mle_batch, codeword_batch, batched_eval_claim) = self.batch_with_shape(
+            &batching_coefficients,
+            mles.dense(),
+            total_num_polynomials,
+            codeword_size,
+            evaluation_claims,
+        );
         // From this point on, run the BaseFold protocol on the random linear combination codeword,
         // the random linear combination multilinear, and the random linear combination of the
         // evaluation claims.
@@ -438,7 +466,20 @@ where
 
         // Open the original polynomials at the query indices.
         let mut component_polynomials_query_openings_and_proofs = vec![];
-        for (data, codeword) in prover_data.iter().zip(codewords.iter()) {
+        for (data, resident) in prover_data.iter().zip(codewords.iter()) {
+            let staged;
+            let codeword = if let Some(device) = resident {
+                device.as_ref()
+            } else {
+                staged = if let Some(host) = &data.host_codeword {
+                    DeviceTensor::from_host(host, &scope)
+                        .map_err(|err| BasefoldProverError::TcsCommitError(err.into()))?
+                        .into_inner()
+                } else {
+                    encode_main()
+                };
+                &staged
+            };
             let values = self.tcs_prover.compute_openings_at_indices(codeword, &query_indices);
             let proof = self
                 .tcs_prover
@@ -607,8 +648,13 @@ mod tests {
 
             assert_eq!(new_preprocessed_commit, old_preprocessed_commitment);
 
+            // With offload enabled, exercise the low-memory path as well as
+            // checking the resulting proof against the CPU verifier below.
+            let offload = std::env::var("SP1_GPU_CPU_OFFLOAD").as_deref() == Ok("1");
+            assert_eq!(new_preprocessed_prover_data.host_codeword.is_some(), offload);
+            assert_eq!(new_preprocessed_prover_data.codeword_mle.is_none(), offload);
             let (new_main_commit, new_main_prover_data) =
-                new_cuda_prover.encode_and_commit(false, false, &new_traces).unwrap();
+                new_cuda_prover.encode_and_commit(false, offload, &new_traces).unwrap();
             let message = old_traces
                 .main_trace_data
                 .traces

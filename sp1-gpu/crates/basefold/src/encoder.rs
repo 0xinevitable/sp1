@@ -57,8 +57,10 @@ pub struct CudaDft<F, T>(pub F, std::marker::PhantomData<T>);
 pub struct CudaStackedPcsProverData<GC: IopCtx> {
     /// The usizes are the height of the Merkle tree and the number of elements in a leaf.
     pub merkle_tree_tcs_data: (MerkleTree<GC::Digest, TaskScope>, GC::Digest, usize, usize),
-    /// The codeword (encoded polynomial). This is `None` when `drop_traces` is true.
+    /// Device-resident codeword, absent when dropped or offloaded.
     pub codeword_mle: Option<Arc<Tensor<GC::F, TaskScope>>>,
+    /// Pageable host copy of the preprocessed codeword, shared across shards.
+    pub host_codeword: Option<Arc<Tensor<GC::F>>>,
 }
 
 impl<T: Field, F: CudaDftSys<T>> CudaDft<F, T> {

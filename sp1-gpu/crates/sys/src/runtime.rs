@@ -157,6 +157,8 @@ extern "C" {
         stream: CudaStreamHandle,
     ) -> CudaRustError;
 
+    pub fn cuda_install_bounded_pool(limit: usize) -> CudaRustError;
+
     pub fn cuda_device_get_default_mem_pool(
         memPool: *mut CudaMemPool,
         device: CudaDevice,

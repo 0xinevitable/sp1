@@ -34,7 +34,20 @@ async fn main() {
         .parse()
         .expect("Expected only one CUDA device as a u32");
 
-    if std::env::var("SP1_GPU_MEMORY_PROFILE").as_deref() == Ok("low") {
+    let bounded = std::env::var("SP1_GPU_6G").as_deref() == Ok("1");
+    if bounded {
+        // Reserve 1 GiB for the CUDA context, libraries and non-pool allocations.
+        const LIMIT: usize = 5 << 30;
+        // SAFETY: one server owns one visible device; no workers have started.
+        unsafe {
+            sp1_gpu_cudart::CudaError::result_from_ffi(
+                sp1_gpu_cudart::sys::runtime::cuda_install_bounded_pool(LIMIT),
+            )
+            .expect("install bounded CUDA memory pool");
+        }
+        eprintln!("SP1_GPU_BUDGET pool_mib=5120 target_mib=6144");
+    }
+    if bounded || std::env::var("SP1_GPU_MEMORY_PROFILE").as_deref() == Ok("low") {
         // Let CUDA return unused pool pages at synchronization points. This is not
         // a hard limit on live allocations.
         sp1_gpu_cudart::TaskPoolBuilder::new()

@@ -1,6 +1,7 @@
 // CUDA runtime bindings.
 
 #include <cuda.h>
+#include <cstdio>
 #include <nvtx3/nvToolsExt.h>
 #include <cuda_runtime.h>
 
@@ -83,7 +84,21 @@ extern "C" rustCudaError_t cuda_stream_wait_event(cudaStream_t stream, cudaEvent
 // Async memory operations.
 
 extern "C" rustCudaError_t cuda_malloc_async(void** devPtr, size_t size, cudaStream_t stream) {
-    CUDA_OK(cudaMallocAsync(devPtr, size, stream));
+    auto result = cudaMallocAsync(devPtr, size, stream);
+    if (result != cudaSuccess) {
+        int device = 0;
+        cudaMemPool_t pool;
+        uint64_t used = 0, reserved = 0;
+        if (cudaGetDevice(&device) == cudaSuccess &&
+            cudaDeviceGetMemPool(&pool, device) == cudaSuccess) {
+            cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, &used);
+            cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemCurrent, &reserved);
+        }
+        std::fprintf(stderr, "SP1_GPU_ALLOC requested=%zu used=%llu reserved=%llu error=%s\n",
+                     size, (unsigned long long)used, (unsigned long long)reserved,
+                     cudaGetErrorString(result));
+        return rustCudaError_t{cudaGetErrorString(result)};
+    }
     return CUDA_SUCCESS_CSL;
 }
 

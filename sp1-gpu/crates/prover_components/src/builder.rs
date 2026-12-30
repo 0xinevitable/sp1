@@ -44,8 +44,14 @@ pub fn local_gpu_opts() -> SP1CoreOpts {
     let profile = std::env::var_os("SP1_GPU_MEMORY_PROFILE");
     let profile = profile.as_deref().map(|v| v.to_str().expect("invalid GPU profile encoding"));
     let (free, total) = cuda_memory_info().expect("query CUDA memory");
-    let plan = crate::memory::plan(total, opts.full_size_shards, ELEMENT_THRESHOLD, profile)
+    let bounded = std::env::var("SP1_GPU_6G").as_deref() == Ok("1");
+    let profile = if bounded { Some("low") } else { profile };
+    let mut plan = crate::memory::plan(total, opts.full_size_shards, ELEMENT_THRESHOLD, profile)
         .unwrap_or_else(|reason| panic!("{reason} (CUDA total: {} MiB)", total >> 20));
+    if bounded {
+        plan.elements = 1 << 25;
+        plan.shard_size = 1 << 20;
+    }
     if profile == Some("low") {
         tracing::warn!(
             free_mib = free >> 20,
@@ -189,4 +195,36 @@ pub async fn cuda_worker_builder_with_machine(
         }
     }
     base_builder
+}
+
+/// GPU core shards only: the larger, fixed-size recursive traces never enter VRAM.
+pub struct HybridComponents;
+
+impl SP1ProverComponents for HybridComponents {
+    type CoreProver = <SP1CudaProverComponents as SP1ProverComponents>::CoreProver;
+    type RecursionProver =
+        <sp1_prover::CpuSP1ProverComponents as SP1ProverComponents>::RecursionProver;
+    type WrapProver = <sp1_prover::CpuSP1ProverComponents as SP1ProverComponents>::WrapProver;
+    type WrapProverBuilder = ReadyWrapProverBuilder<Self>;
+}
+
+pub async fn hybrid_worker_builder(
+    scope: TaskScope,
+    machine: Machine<SP1Field, RiscvAir<SP1Field>>,
+) -> SP1WorkerBuilder<HybridComponents> {
+    use sp1_hypercube::prover::CpuShardProver;
+    let opts = local_gpu_opts();
+    let core = core_prover_and_verifier(scope, machine.clone()).await.0;
+    let compress =
+        CpuShardProver::new(HybridComponents::compress_verifier().shard_verifier().clone());
+    let shrink = CpuShardProver::new(HybridComponents::shrink_verifier().shard_verifier().clone());
+    let wrap = CpuShardProver::new(HybridComponents::wrap_verifier().shard_verifier().clone());
+    let cpu = ProverSemaphore::new(1);
+    eprintln!("SP1_GPU_BACKEND core=cuda recursion=cpu shrink=cpu wrap=cpu");
+    SP1WorkerBuilder::<HybridComponents>::new_with_machine(machine)
+        .with_core_opts(opts)
+        .with_core_air_prover(Arc::new(core), ProverSemaphore::new(1))
+        .with_compress_air_prover(Arc::new(compress), cpu.clone())
+        .with_shrink_air_prover(Arc::new(shrink), cpu.clone())
+        .with_wrap_air_prover(ReadyWrapProverBuilder::new(Arc::new(wrap)), cpu)
 }

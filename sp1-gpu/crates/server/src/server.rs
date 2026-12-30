@@ -149,6 +149,14 @@ impl Server {
                     .prover
                     .get_or_try_init(|| async {
                         let machine = machine.into();
+                        if std::env::var("SP1_GPU_6G").as_deref() == Ok("1") {
+                            return SP1LocalNodeBuilder::from_worker_client_builder(
+                                sp1_gpu_prover::hybrid_worker_builder(task_scope, machine).await,
+                            )
+                            .build()
+                            .await
+                            .map(Arc::new);
+                        }
                         SP1LocalNodeBuilder::from_worker_client_builder(
                             cuda_worker_builder_with_machine(task_scope, machine).await,
                         )
