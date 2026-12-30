@@ -286,7 +286,11 @@ fn main() {
     }
 
     // Link CUDA runtime libraries
-    println!("cargo:rustc-link-lib=cudart");
+    if windows {
+        println!("cargo:rustc-link-lib=cudart_static");
+    } else {
+        println!("cargo:rustc-link-lib=cudart");
+    }
     println!("cargo:rustc-link-lib=cudadevrt");
 
     // Link system libraries

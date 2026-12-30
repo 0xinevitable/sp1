@@ -1,0 +1,68 @@
+# Native Windows CUDA experiment (SP1 6.10.0)
+
+This is a development branch. A successful Windows Rust check does **not** establish
+that the CUDA server links, that a proof verifies, or that a particular GPU fits.
+The low profile is experimental. No driver or system settings are changed by the script.
+
+## Build on a development host
+
+Use a short checkout path and an x64 Visual Studio 2022 Developer PowerShell.
+Install the C++ tools and Windows SDK, Rust stable (MSVC), Ninja, CMake, CUDA
+Toolkit 12.8, Go 1.24+, LLVM/libclang, protoc and a separate LLVM-MinGW UCRT
+toolchain for cgo. Keep MinGW off the MSVC PATH. Set CUDA_PATH and LIBCLANG_PATH
+to the toolkit root and LLVM bin directory respectively.
+
+Run in a fresh PowerShell process (the script sets process environment variables):
+
+```powershell
+$env:SP1_GNARK_FFI_GO_ENVS = 'CC=C:\llvm-mingw\bin\x86_64-w64-mingw32-clang.exe'
+$env:CUDA_ARCHS = '89' # Ada
+pwsh -File sp1-gpu/scripts/windows-smoke.ps1 -BuildOnly
+```
+
+Omit -BuildOnly on the GPU host to build and run the bundled Fibonacci guest.
+The example uses the existing GPU performance fixture, not a newly compiled guest.
+The SDK verifies the Groth16 proof before saving it. On first use, SP1 may
+download proving artifacts. Use an account with writable storage.
+
+## Run a prebuilt pair
+
+Keep sp1-gpu-server.exe, groth16_bn254.exe and sp1gnark.dll from the same
+target/windows/release directory together. The Windows host needs a compatible
+NVIDIA driver, MSVC runtime and any additional DLLs reported by dumpbin /dependents.
+From that directory, in a writable test location:
+
+```powershell
+$env:SP1_LOCAL_GPU_SERVER = (Resolve-Path ./sp1-gpu-server.exe).Path
+$env:SP1_GPU_MEMORY_PROFILE = 'low'
+$env:SP1_PROVER = 'cuda'
+$env:CUDA_VISIBLE_DEVICES = '0'
+$env:RUST_LOG = 'info'
+./groth16_bn254.exe
+if ($LASTEXITCODE -ne 0) { throw 'Proof run failed' }
+```
+
+Require fresh verification output, not just a pre-existing proof file.
+The portable executor replaces Linux's JIT. Communication uses a local named
+pipe restricted to the user and SYSTEM, with a server process ID check.
+
+## Prior work
+
+Adapted the Windows gnark DLL bridge and MSVC compatibility changes from
+[Max Sanchez's port](https://github.com/hemilabs/sp1/commit/91e80334103f28a8073889c2c55a2f71cf2babcc)
+and pipe security from [Hemi Labs](https://github.com/hemilabs/sp1/blob/c5de571e0f6cfe50dbbdd8921f558bdb19b38711/crates/cuda/src/transport.rs)
+under the [MIT license](../LICENSE-MIT). Their [11 GB test](https://github.com/hemilabs/sp1/pull/26)
+is a different version and hardware configuration, not a result for this branch.
+
+## Windows GNU client-only check
+
+The Rust client and pipe test also work without the server toolchain. With
+LLVM-MinGW and a self-contained GNU Rust toolchain, if the test process fails
+before listing tests, relink the test with Rust's bundled LLD:
+
+```powershell
+cargo rustc --locked -p sp1-cuda --lib --profile test -- -C linker=rust-lld.exe -C linker-flavor=ld.lld
+```
+
+Run the resulting sp1_cuda test executable with the filter
+`windows_pipe::tests`. This checks the local pipe, not the MSVC CUDA build.
