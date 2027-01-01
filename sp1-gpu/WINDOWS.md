@@ -197,9 +197,21 @@ Both the core and Normalize proofs verified in each trial.
 | CUDA | 5632 | 0.803 s | 0.032 s | 2073 | 1092 |
 | CPU | 5120 | 20.261 s | 0.034 s | 1656 | 596 |
 
-The smallest passing pool was used for the complete bundled Fibonacci example.
-With allocation tracing disabled, it verified in 122.06 s including startup
-(114.18 s proof interval), peaking at 3294 MiB dedicated. The three standalone
-GPU timings differ by only 12 ms; this is not evidence of a speed advantage
-for a particular pool size. These trials do not isolate the effects of the
-allocator retry or caching changes individually.
+The smallest passing pool (5120 MiB) was also tested with
+`SP1_GPU_CORE_MIELEMENTS=128`: the standalone CUDA Normalize trial verified in
+0.785 s (setup + prove), peaking at 2105 MiB dedicated. Across the standalone
+GPU allocation traces, each trial logged 9,388 pool allocations (45 at least
+64 MiB, largest 832 MiB) with zero pool-pressure retries.
+
+Using the 5120 MiB pool with allocation tracing disabled, the complete bundled
+Fibonacci example verified at both core shard thresholds (single runs; memory
+peaks sampled separately):
+
+| Core threshold | Total elapsed | Proof interval | Peak dedicated MiB | Peak shared MiB | Peak system MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 64 Mi elements | 122.06 s | 114.18 s | 3294 | 2528 | 31499 |
+| 128 Mi elements | 119.94 s | 112.07 s | 3263 | 3040 | 32471 |
+
+The three 64 Mi standalone GPU timings differ by only 12 ms; this is not
+evidence of a speed advantage for a particular pool size. These trials do not
+isolate the effects of the allocator retry or caching changes individually.
